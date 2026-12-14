@@ -15,8 +15,14 @@
 <!-- SweetAlert2 -->
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
+<!-- OCR KTP: Tesseract.js (pemrosesan gambar dilakukan di browser) -->
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
 <!-- CSS Utama -->
 <link rel="stylesheet" href="assets/style.css">
+<style>
+  .ocr-status { display:block; margin-top:7px; color:#52705c; font-size:12px; line-height:1.5; }
+</style>
 </head>
 
 <body>
@@ -466,6 +472,7 @@
         <div class="support-field">
           <label for="nama">Nama Lengkap</label>
           <input type="text" id="nama" name="nama" placeholder="Nama Sesuai KTP" required autocomplete="name">
+          <small id="ocrStatus" class="ocr-status" aria-live="polite">Nama akan dibaca otomatis dari foto KTP. Periksa kembali hasilnya.</small>
         </div>
 
         <div class="support-field">
@@ -745,9 +752,10 @@
   var ktpFileInfo = document.getElementById('ktpFileInfo');
   var submitBtn = document.getElementById('submitBtn');
   var submitText = document.getElementById('submitText');
-  var namaInput = document.getElementById('nama');
+   var namaInput = document.getElementById('nama');
+   var ocrStatus = document.getElementById('ocrStatus');
 
-  var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbzMJ2L-Pci4t7vjum3CTAiRPmMq-0jJfV3j9wYZ0fxSlP1vjauFKlUzabPuLLyVHgG_rQ/exec';
+   var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbzMJ2L-Pci4t7vjum3CTAiRPmMq-0jJfV3j9wYZ0fxSlP1vjauFKlUzabPuLLyVHgG_rQ/exec';
   var MAX_SIZE_BYTES = 2 * 1024 * 1024;
   var currentFile = null;
 
@@ -868,6 +876,7 @@
         '<small>Kamera akan terbuka — Posisikan KTP Di Dalam Frame</small>' +
       '</div>';
     if (ktpChange) ktpChange.hidden = true;
+    if (ocrStatus) ocrStatus.textContent = 'Nama akan dibaca otomatis dari foto KTP. Periksa kembali hasilnya.';
     if (ktpFileInfo) {
       ktpFileInfo.classList.remove('show');
       ktpFileInfo.innerHTML = '';
@@ -898,6 +907,87 @@
     reader.readAsDataURL(file);
     if (ktpChange) ktpChange.hidden = false;
     showFileInfo(file, compressed, originalSize);
+  }
+
+  /* ---------- OCR NAMA DARI KTP ---------- */
+  function extractKtpName(ocrText) {
+    var lines = String(ocrText || '')
+      .split(/\r?\n/)
+      .map(function (line) { return line.replace(/[|_]/g, ' ').replace(/\s+/g, ' ').trim(); })
+      .filter(Boolean);
+
+    for (var i = 0; i < lines.length; i++) {
+      var match = lines[i].match(/^NAMA\s*[:.\-]?\s*(.*)$/i);
+      if (!match) continue;
+
+      var candidate = (match[1] || '').trim();
+      if (!candidate && lines[i + 1]) candidate = lines[i + 1].trim();
+      candidate = candidate.replace(/^[^A-Z0-9]+/i, '').replace(/[^A-Z .,'-]/gi, ' ').replace(/\s+/g, ' ').trim();
+
+      if (candidate.length >= 3 && !/^(TEMPAT|TGL|LAHIR|JENIS|KELAMIN|ALAMAT|AGAMA|STATUS|PEKERJAAN|KEWARGANEGARAAN|BERLAKU)$/i.test(candidate)) {
+        return candidate.toUpperCase();
+      }
+    }
+    return '';
+  }
+
+  function readKtpName(file) {
+    if (!window.Tesseract || typeof window.Tesseract.recognize !== 'function') {
+      if (ocrStatus) ocrStatus.textContent = 'Fitur OCR tidak termuat. Silakan isi nama secara manual.';
+      return;
+    }
+
+    if (ocrStatus) ocrStatus.textContent = 'Sedang membaca nama dari foto KTP...';
+    Swal.fire({
+      title: 'Membaca Nama KTP...',
+      html: 'OCR sedang mengenali tulisan pada foto. Mohon tunggu.',
+      allowOutsideClick: false,
+      allowEscapeKey: false,
+      showConfirmButton: false,
+      didOpen: function () { Swal.showLoading(); }
+    });
+
+    Tesseract.recognize(file, 'ind', {
+      logger: function (message) {
+        if (message && message.status === 'recognizing text' && typeof message.progress === 'number') {
+          var percent = Math.round(message.progress * 100);
+          Swal.update({ html: 'Mengenali tulisan KTP: ' + percent + '%' });
+        }
+      }
+    }).then(function (result) {
+      Swal.close();
+      var detectedName = extractKtpName(result && result.data ? result.data.text : '');
+
+      if (detectedName) {
+        // Jangan menimpa nama yang sudah diketik pengguna.
+        if (namaInput && !namaInput.value.trim()) namaInput.value = detectedName;
+        if (ocrStatus) ocrStatus.textContent = 'Nama terdeteksi: ' + detectedName + '. Silakan periksa dan koreksi bila belum tepat.';
+        Swal.fire({
+          icon: 'success',
+          title: 'Nama KTP Berhasil Dibaca',
+          text: detectedName + (namaInput && namaInput.value.trim() !== detectedName ? '. Kolom nama yang sudah diisi tidak diubah.' : '. Periksa kembali ejaan nama.'),
+          confirmButtonText: 'Periksa Nama'
+        }).then(function () { if (namaInput) namaInput.focus(); });
+      } else {
+        if (ocrStatus) ocrStatus.textContent = 'Nama belum terbaca dengan yakin. Silakan ketik nama sesuai KTP secara manual.';
+        Swal.fire({
+          icon: 'warning',
+          title: 'Nama Belum Terbaca',
+          text: 'Pastikan foto KTP jelas, tidak miring, tidak terpotong, dan pencahayaan cukup. Anda tetap bisa mengisi nama secara manual.',
+          confirmButtonText: 'Isi Manual'
+        }).then(function () { if (namaInput) namaInput.focus(); });
+      }
+    }).catch(function (error) {
+      console.error('[OCR KTP] Error:', error);
+      Swal.close();
+      if (ocrStatus) ocrStatus.textContent = 'OCR gagal dijalankan. Silakan isi nama secara manual.';
+      Swal.fire({
+        icon: 'error',
+        title: 'OCR Tidak Berhasil',
+        text: 'Nama tidak dapat dibaca otomatis. Silakan isi nama sesuai KTP secara manual.',
+        confirmButtonText: 'Mengerti'
+      });
+    });
   }
 
   function handleFileSelect(file) {
@@ -937,6 +1027,7 @@
       Swal.close();
       try {
         setPreview(result, wasCompressed, origSize || originalSize);
+        readKtpName(result);
         if (wasCompressed && result.size < (origSize || originalSize)) {
           Swal.fire({
             icon: 'success',
